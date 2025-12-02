@@ -1,0 +1,570 @@
+================================================================================
+                    WONDER 2D RENDERER - SYSTEM ARCHITECTURE
+================================================================================
+
+This document provides a high-level overview of the Wonder 2D Renderer engine
+architecture, component organization, and design philosophy.
+
+================================================================================
+1. LOCAL SETUP GUIDE
+================================================================================
+
+PREREQUISITES
+-------------
+- Node.js (version 14 or higher recommended)
+- npm (comes with Node.js)
+
+INSTALLATION
+------------
+1. Navigate to the project folder containing package.json
+2. Run: npm install vite typescript pixijs (If it doesnt work install independently)
+   This installs (my local versions):
+   - TypeScript 5.9.3
+   - Vite 7.2.4
+   - Pixi.js 8.14.3
+
+3. Run: npm run dev
+   Starts the development server with hot reload
+
+4. Open browser to: http://localhost:5173
+   (Vite's default port)
+
+AVAILABLE COMMANDS
+------------------
+npm run dev      - Start development server with hot reload
+npm run build    - Build for production (TypeScript compile + Vite bundle)
+npm run preview  - Preview production build locally
+
+PROJECT ENTRY POINTS
+--------------------
+index.html                    - HTML entry point
+src/mainloop/mainloop.ts      - Application entry point
+package.json                  - Dependencies and npm scripts
+tsconfig.json                 - TypeScript configuration
+
+
+================================================================================
+2. HIGH-LEVEL ARCHITECTURE OVERVIEW
+================================================================================
+
+Wonder 2D Renderer is a TypeScript-based interactive 2D graphics engine built
+on top of Pixi.js. It provides entity management, camera controls, transform
+operations, and a modular rendering pipeline suitable for building interactive
+2D applications and editors.
+
+CORE ARCHITECTURE DIAGRAM
+--------------------------
+
+    ┌─────────────────────────────────────────────────────────┐
+    │                       MainLoop                          │
+    │                   (Application Core)                    │
+    └─────────────────────┬───────────────────────────────────┘
+                          │
+            ┌─────────────┼─────────────┐
+            │             │             │
+            ▼             ▼             ▼
+    ┌──────────────┐ ┌─────────┐ ┌──────────────┐
+    │    Scene     │ │ Camera  │ │  Event Bus   │
+    │  (Entities)  │ │ (View)  │ │ (Messaging)  │
+    └──────┬───────┘ └────┬────┘ └──────┬───────┘
+           │              │             │
+           │      ┌───────┴─────────────┴────────┐
+           │      │                               │
+           ▼      ▼                               ▼
+    ┌──────────────────┐              ┌─────────────────────┐
+    │ Render Pipeline  │              │  Feature Systems    │
+    │                  │              │                     │
+    │ ┌──────────────┐ │              │ ┌─────────────────┐ │
+    │ │WorldRenderer │ │              │ │SelectionManager │ │
+    │ ├──────────────┤ │              │ ├─────────────────┤ │
+    │ │SelectionRndr │ │              │ │TransformCtrl    │ │
+    │ ├──────────────┤ │              │ ├─────────────────┤ │
+    │ │HandleRenderer│ │              │ │InteractionSys   │ │
+    │ ├──────────────┤ │              │ ├─────────────────┤ │
+    │ │DiagnosticsRnd│ │              │ │DebugPanel       │ │
+    │ └──────────────┘ │              │ └─────────────────┘ │
+    └──────────────────┘              └─────────────────────┘
+
+DATA FLOW (Each Frame)
+----------------------
+
+  User Input → InteractionSystem → Updates mouse/zoom state
+                     ↓
+              Emits events → EventBus → Feature Systems react
+                                            ↓
+                              (TransformController modifies entities)
+                                            ↓
+  RenderPipeline.update(delta) ───────────────────┐
+      ↓                                            │
+  Scene.update(delta)                              │
+      ↓                                            │
+  For each entity in scene:                        │
+      entity.update(delta)                         │
+          - Point: updates position with velocity  │
+          - Polygon: updates children recursively  │
+      ↓                                            │
+  Renderers.update(delta) ◄────────────────────────┘
+      ↓
+  WorldRenderer: draws each entity's geometry
+  SelectionRenderer: draws selection highlights
+  HandleRenderer: draws transform handles
+  DiagnosticsRenderer: draws debug info
+      ↓
+  Camera.applyTransform() → transforms world layer
+      ↓
+  Output to Screen
+
+
+================================================================================
+3. CORE COMPONENTS
+================================================================================
+
+MAINLOOP & INITIALIZATION
+--------------------------
+The mainloop initializes all systems in a specific order:
+1. Pixi.js Application (WebGL renderer)
+2. Event Bus (messaging system)
+3. Core Systems (Scene + Camera)
+4. Feature Systems (Selection + Transform)
+5. Rendering Pipeline (layers + renderers)
+6. Interaction Systems (mouse + keyboard)
+7. Setup entities and start render loop
+
+SCENE
+-----
+Container for all entities in the world. Manages entity lifecycle and provides
+filtered views of entities based on their capabilities (selectables, renderables,
+transformables). Updates all entities each frame.
+
+CAMERA
+------
+Handles viewport transformations. Supports pan (x, y position) and zoom (1x to
+5x). Converts between screen coordinates and world coordinates. Emits events
+when camera state changes to notify other systems.
+
+RENDER PIPELINE
+---------------
+Orchestrates all rendering operations through a multi-layer system:
+
+Layer 0 (World Space):    WorldRenderer, SelectionRenderer, HandleRenderer
+Layer 1 (UI Space):       Reserved for future UI elements
+Layer 2 (Diagnostics):    DiagnosticsRenderer (debug overlay)
+
+The world layer is transformed by the camera, while UI and diagnostics layers
+remain in screen space.
+
+LAYER SYSTEM
+------------
+Wrapper around Pixi.js Container with additional metadata:
+- order: z-index for rendering priority
+- worldSpace: whether layer is affected by camera transforms
+
+EVENT BUS
+---------
+Type-safe event messaging system for decoupled component communication.
+Components emit events (selection:changed, transform:start, camera:moved, etc.)
+and other systems subscribe to react to state changes.
+
+
+================================================================================
+4. DESIGN PATTERNS & ARCHITECTURE PHILOSOPHY
+================================================================================
+
+INTERFACE-BASED POLYMORPHISM
+-----------------------------
+Entities are defined through composable interfaces rather than inheritance:
+
+IRenderable    - Can be drawn to screen
+IRenderLayer   - Manage drawing operations
+ISelectable    - Can be selected by user
+ITransformable - Can be moved, rotated, scaled
+IEntity        - Combines all capabilities
+
+This allows flexible entity composition without deep inheritance hierarchies.
+Type discriminators (entity.type) are used instead of instanceof checks for
+better performance and type safety.
+
+EVENT-DRIVEN ARCHITECTURE
+--------------------------
+Systems communicate through a centralized EventBus rather than direct coupling:
+
+Example:
+Camera.setZoom() → emit('camera:zoomed') → RenderPipeline reacts
+User clicks → InteractionSystem → emit('selection:changed') → UI updates
+
+Benefits:
+- Components don't need references to each other
+- Easy to add new listeners without modifying existing code
+- Clear data flow through the system
+
+CONFIGURATION PATTERN
+----------------------
+Static configuration classes centralize system setup:
+- MainLoopConfig: Application initialization
+- RenderPipelineConfig: Rendering setup
+- Feature-specific configs: camera, selection, interaction, diagnostics
+
+This separates configuration from runtime logic and makes the system easier
+to tune and test.
+
+LAYER-BASED RENDERING
+----------------------
+Rendering is organized into logical layers with specialized renderers:
+
+World Layer:      Entities, selection highlights, transform handles
+UI Layer:         Screen-space UI elements (future)
+Diagnostics:      Debug info, FPS counter, metrics
+
+Each renderer implements IRenderLayer interface:
+- update(delta): Called every frame
+- clear(): Clears graphics
+- name, zIndex: Metadata
+
+STATE MANAGEMENT
+----------------
+Transform operations use explicit state objects:
+- dragState: active, items, startPositions, dragStartWorld
+- resizeState: active, entity, handleType, dragStartWorld
+- rotateState: active, entity, dragStartWorld
+
+State transitions are clear: startDrag() → updateDrag() → endDrag()
+
+COUPLING & COHESION
+-------------------
+The architecture maintains low coupling and high cohesion:
+
+Low Coupling:
+- Components communicate via EventBus, not direct references
+- Interfaces define contracts, not implementations
+- Math library is pure functions with no dependencies
+- Feature systems are independent modules
+
+High Cohesion:
+- Each component has single, well-defined responsibility
+- Scene manages entities, Camera manages view, Pipeline manages rendering
+- Related functionality is grouped in folders (features/, rendering/, math/)
+
+SCALABILITY
+-----------
+The design makes it easy to extend the engine:
+
+Add new entity type:
+  → Implement IEntity interface
+  → Scene automatically manages it
+
+Add new renderer:
+  → Implement IRenderLayer interface
+  → Add to appropriate layer in RenderPipeline
+
+Add new feature:
+  → Create feature system that listens to EventBus
+  → Wire up in MainLoopConfig
+
+Add new interaction:
+  → Handle event in InteractionSystem
+  → Emit event on EventBus
+  → Other systems react as needed
+
+
+================================================================================
+5. COMPONENT BREAKDOWN (BY FOLDER)
+================================================================================
+
+src/mainloop/
+-------------
+Entry point and application initialization.
+
+mainloop.ts - Application entry point, calls init() to start engine
+MainLoopConfig.ts - Static methods for initializing and wiring up all systems
+
+This is where the entire application comes together. All systems are created
+and connected here.
+
+src/core/
+---------
+Core engine primitives and entity system.
+
+Scene.ts - Container for all entities, provides filtered views, updates entities
+Layer.ts - Wrapper around Pixi.js Container with z-index and worldSpace metadata
+
+elements/
+  Point.ts - Simple entity with position and velocity
+  Polygon.ts - Complex entity with vertices, transforms, and child entities
+
+interfaces/
+  IEntity.ts - Base entity interface
+  IRenderable.ts - Drawable capability
+  ISelectable.ts - Selection capability
+  ITransformable.ts - Transform capability (move, rotate, scale)
+  IRenderLayer.ts - Renderer contract for render pipeline
+
+The core folder defines what entities are and how they behave. Interfaces
+enable flexible composition without inheritance.
+
+src/camera/
+-----------
+Viewport transformation system.
+
+Camera.ts - Handles pan, zoom, coordinate conversion, emits events
+camera.config.ts - Camera configuration (zoom limits, speeds, etc.)
+
+The camera transforms world coordinates to screen coordinates. It supports
+zoom-to-cursor behavior and smooth interpolated zoom.
+
+src/events/
+-----------
+Event messaging system.
+
+EventBus.ts - Type-safe pub/sub event system with typed payloads
+
+Enables decoupled communication between systems. Event types are strictly
+typed for safety.
+
+src/features/
+-------------
+Feature systems that add functionality to the engine.
+
+selection/
+  SelectionManager.ts - Multi-select, selection rectangles, click handling
+  selection.config.ts - Selection configuration
+
+transform/
+  TransformController.ts - Drag, resize, rotate operations with state management
+  transform.config.ts - Transform configuration
+
+interaction/
+  InteractionSystem.ts - Mouse and keyboard input handling
+  LayoutSystem.ts - Layout utilities
+  interaction.config.ts - Interaction configuration
+
+diagnostics/
+  DebugPanel.ts - FPS counter, metrics, debug overlay
+  diagnostics.config.ts - Diagnostics configuration
+
+Each feature is a self-contained system that listens to events and updates
+state. Features don't directly depend on each other.
+
+src/rendering/
+--------------
+Rendering systems and render pipeline.
+
+RenderPipeline/
+  RenderPipeline.ts - Orchestrates rendering, manages layers, applies camera
+  RenderPipelineConfig.ts - Layer and renderer setup
+
+WorldRenderer/ - Draws entities to the world layer
+SelectionRenderer/ - Draws selection highlights and selection rectangles
+HandleRenderer/ - Draws transform handles (resize + rotate)
+DiagnosticsRenderer/ - Draws debug panel overlay
+
+The render pipeline coordinates all rendering operations. Each renderer is
+independent and focuses on drawing specific visual elements.
+
+src/math/
+---------
+Pure mathematical operations with no external dependencies.
+
+index.ts - Export barrel for easy imports
+types.ts - Type definitions (Point2D, Vector2D, etc.)
+
+geometry/
+  Bounds.ts - Bounding box calculations (from points, polygons)
+  Distance.ts - Distance calculations (point-to-point, point-to-segment)
+  Polygon.ts - Polygon operations (point-in-polygon, centroid)
+  PointMath.ts - Point math (add, subtract, rotate, etc.)
+
+transform/
+  Matrix2D.ts - 2D transformation matrices
+  Rotation.ts - Rotation operations (matrices, angles, point rotation)
+  Scale.ts - Scaling operations
+
+interpolation/
+  Lerp.ts - Linear interpolation
+  Easing.ts - Easing functions for smooth animations
+
+constraints/
+  Clamp.ts - Value clamping utilities
+
+The math library is completely decoupled from the rest of the engine. All
+functions are pure and side-effect free.
+
+src/testing/
+------------
+Test utilities and scene setup.
+
+SetupScene.ts - Creates test entities for demo and development
+
+Used during development to populate the scene with sample entities.
+
+src/ui/
+-------
+Reserved for future UI components. Currently empty.
+
+
+================================================================================
+6. CURRENT FEATURES
+================================================================================
+
+ENTITY MANAGEMENT
+-----------------
+- Point entities with position and velocity
+- Polygon entities with vertices, transforms, and parent-child relationships
+- Type-safe entity interfaces for flexible composition
+- Automatic bounding box calculations
+
+INTERACTIVE SELECTION
+----------------------
+- Click to select single entity
+- Shift+click for multi-select (No de-select yet)
+- Drag on empty space to create selection rectangle
+- Visual feedback with selection highlights (cyan and yellow outline mini bug need just one colour)
+- Selection info displayed in debug panel
+
+TRANSFORM OPERATIONS
+--------------------
+- Drag selected entities to move them
+- 8 resize handles (corners scale proportionally, edges scale in one axis)
+- Rotate handle at top of selection
+- All transforms respect world bounds
+- Transform state management (drag/resize/rotate states)
+
+CAMERA CONTROLS
+---------------
+- Mouse wheel to zoom (1x to 5x, clamped)
+- Zoom-to-cursor behavior (zooms toward mouse position)
+- Smooth interpolated zoom for better UX
+- Pan support (currently programmatic, can be extended to mouse drag)
+- Coordinate conversion between screen and world space
+
+MULTI-LAYER RENDERING
+----------------------
+- World layer affected by camera transforms
+- UI layer in screen space (reserved for future use)
+- Diagnostics layer for debug overlay
+- Zoom-independent line widths for consistent visuals
+
+VISUAL FEEDBACK
+---------------
+- Selection highlights (cyan outline around selected entities)
+- Transform handles (white squares for resize, circle for rotate)
+- Handle hover effects (scale on hover)
+- Selection rectangle during drag-select
+
+DEBUG PANEL
+-----------
+- FPS counter (real-time performance monitoring)
+- Mouse position (both screen and world coordinates)
+- Selection information (count, bounds, rotation)
+- Camera zoom level
+- Toggle with 'D' key
+
+RENDERING
+---------
+- WebGL-based rendering via Pixi.js
+- Configurable FPS (60-144 Hz)
+- Frame-time normalized updates (60fps baseline)
+- Efficient layer-based rendering pipeline
+
+
+================================================================================
+7. FUTURE OPTIMIZATIONS
+================================================================================
+
+WINDOW EVENT SYSTEM
+-------------------
+The current keyboard handling is minimal and directly tied to specific keys.
+As the application grows, we'll need a dedicated window event system:
+
+- Centralized keyboard shortcut management
+- Configurable key bindings
+- Support for key combinations (Ctrl+Z, Ctrl+Shift+S, etc.)
+- Modal key handling (different shortcuts in different modes)
+- Window resize event optimization
+
+This will allow users to customize shortcuts and enable more complex interactions
+without cluttering the main interaction system.
+
+POLYGON REFACTORING
+-------------------
+The Polygon entity (src/core/elements/Polygon.ts) currently contains both entity
+behavior and computational logic. To improve maintainability:
+
+- Move geometric calculations into src/math/geometry/
+- Move transformation logic into src/math/transform/
+- Keep Polygon.ts focused on entity lifecycle and state
+- Make the code more readable and easier to test
+
+This separation will make it easier to reuse math operations across different
+entity types and keep the entity code clean.
+
+EVENT BUS EXPANSION
+-------------------
+Currently, some systems still have direct references to each other. As the
+engine grows, we'll expand EventBus usage:
+
+- More granular events for component lifecycle
+- Event filtering and priority
+- Async event handling for expensive operations
+- Event replay for debugging and testing
+
+This pub/sub approach reduces coupling between components. New features can
+subscribe to events without modifying existing code, and components remain
+independent and testable.
+
+
+================================================================================
+8. FUTURE EXPANSION CAPABILITIES
+================================================================================
+
+3D INTEGRATION
+--------------
+If 3D capabilities are needed, Three.js can be integrated alongside Pixi.js:
+
+How it works:
+- Three.js renders 3D scene to the canvas
+- Pixi.js renders 2D UI and overlays on top
+- Both engines share the same WebGL context
+- Pixi.js layers handle UI, HUD, 2D annotations
+- Three.js handles 3D geometry, lighting, camera
+
+Benefits:
+- Hybrid 2D/3D applications
+- 2D UI with 3D viewport
+- Leverages strengths of both engines
+
+Use cases:
+- 3D modeling with 2D toolbars and panels
+- 3D visualization with 2D data overlays
+- Games with 3D environments and 2D UI
+
+ADVANCED RENDERING OPTIONS
+---------------------------
+For specialized rendering needs, several advanced techniques are available:
+
+GLSL Shaders:
+  Pixi.js supports custom GLSL shaders for advanced visual effects:
+  - Custom filters and post-processing
+  - Procedural textures
+  - Advanced lighting and shadow effects
+  - Particle systems
+
+  Shaders run on GPU and can handle complex rendering that would be slow in
+  JavaScript. Useful for visual effects, transitions, and generative art.
+
+WebAssembly (WASM):
+  For compute-heavy operations, C/C++ code can be compiled to WebAssembly:
+  - Physics simulations
+  - Complex geometric algorithms
+  - Image processing
+  - Pathfinding and spatial queries
+
+  WASM provides near-native performance for CPU-intensive tasks. Can be used
+  alongside Pixi.js for backend calculations while Pixi.js handles rendering.
+
+These technologies allow the engine to scale to demanding applications while
+maintaining the simplicity of the current TypeScript codebase for core logic.
+
+
+================================================================================
+END OF DOCUMENT
+================================================================================
